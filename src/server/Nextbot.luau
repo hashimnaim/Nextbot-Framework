@@ -1,9 +1,9 @@
 --!strict
 ---@author: netslash
 ---@date: 7/28/26
----@version 0.1.0
+---@version 0.1.1
 --[[
-    NEXTBOT AI FRAMEWORK FEATURES
+    HRG AI FRAMEWORK FEATURES
 
     This framework is a modular Nextbot AI system designed to be easy to expand
     and maintain. It uses a metatable-based class structure with strict Luau
@@ -39,12 +39,12 @@ const LogService = game:GetService("LogService");
 const PathfindingService = game:GetService("PathfindingService");
 const Players = game:GetService("Players");
 
-type NextbotImpl = {
-    create: (rig: Model, nextbotSpeed: number) -> NextbotImpl,
-    Start: (self: NextbotImpl, nextBotSpeed: number) -> (),
+type HRGImpl = {
+    create: (rig: Model) -> HRGImpl,
+    Start: (self: HRGImpl) -> (),
 }
 
-type NextbotInstances = {
+type HRGInstances = {
     rig: Model,
     humanoid: Humanoid,
     humanoidRootPart: BasePart,
@@ -56,39 +56,35 @@ type NextbotInstances = {
         WaypointSpacing: number,
         Costs: {},
     },
+    _janitor: any,
     sfxs: Folder,
     voicelines: Folder,
     chaseMusic: Sound,
-	Chase: (self: NextbotImpl) -> any,
-	Attack: (self: NextbotImpl) -> any,
+	Chase: (self: HRGInstances) -> any,
+	Attack: (self: HRGInstances) -> any,
 }
 
 type MTImpl = {
     __index: MTImpl,
     rig: Model,
+    vfxs: Folder,
     humanoid: Humanoid,
     humanoidRootPart: BasePart,
-    agentParams: {
-        AgentRadius: number,
-        AgentHeight: number,
-        AgentCanJump: boolean,
-        AgentCanClimb: boolean,
-        WaypointSpacing: number,
-        Costs: {},
-    },
+    agentParams: {string & number},
     Attack: (self: MTImpl) -> any,
     Chase: (self: MTImpl) -> any,
 }
 
-const Nextbot: NextbotImpl = {} :: NextbotImpl;
+const HRG: HRGImpl = {} :: HRGImpl;
 const MT: MTImpl = {} :: MTImpl;
 MT.__index = MT;
 
+const Janitor = require("@game/ReplicatedStorage/Packages/Janitor");
 const Promise = require("@game/ReplicatedStorage/Packages/Promise");
 const rng = Random.new();
 
-const CUSTOM_PHYSICAL_PROPERTIES = PhysicalProperties.new(0.9, 0.9, 0.9, 0.9, 0.9);
-const TAG = "Nextbot";
+const CUSTOM_PHYSICAL_PROPERTIES = PhysicalProperties.new(2, 2, 2, 2, 2);
+const TAG = "HRG_Base";
 
 const function setCustomPhysicalProperties(rig: Model, properties: PhysicalProperties)
     for _, basePart: BasePart in rig:GetChildren() do
@@ -98,7 +94,7 @@ const function setCustomPhysicalProperties(rig: Model, properties: PhysicalPrope
     end
 end
 
-const function getClosestPlayer(self, rigHumanoidRootPartPos: BasePart, radius: number): BasePart | nil
+const function getClosestPlayer(rigHumanoidRootPartPos: BasePart, radius: number): BasePart | nil
     local closestPlayer = nil;
 
     for _, player: Player in Players:GetPlayers() do
@@ -132,22 +128,22 @@ const function createRaycast(origin: Vector3, direction: Vector3, distance: numb
     end
 end
 
-const function playRandomVoicelines(self)
-    const sfx = self.voicelines:GetChildren();
-    const index = sfx[rng:NextInteger(1, #sfx)];
+const function playRandomVoicelines(voicelines: Folder)
+    const sfx = voicelines:GetChildren();
+    const index = sfx[rng:NextInteger(1, #sfx)] :: Sound;
     index:Play();
 end
 
 ---@param rig Model.
 ---@param nextbotSpeed number.
 ---@brief Nextbot constructor.
-function Nextbot.create(rig, nextbotSpeed): NextbotImpl
+function HRG.create(rig): HRGInstances
     assert(typeof(rig) ~= "Model", `{rig}, must be a Model type!`);
     const sfxs_ = rig:FindFirstChild("SFXS") :: Folder;
     const voicelines_ = sfxs_:FindFirstChild("Voicelines") :: Folder;
     const chaseMusic_ = sfxs_:FindFirstChild("ChaseMusic");
 
-    const self: NextbotInstances = setmetatable({
+    const self: HRGInstances = setmetatable({
         rig = rig,
         humanoid = rig:FindFirstChild("Humanoid"),
         humanoidRootPart = rig:FindFirstChild("HumanoidRootPart"),
@@ -158,14 +154,16 @@ function Nextbot.create(rig, nextbotSpeed): NextbotImpl
             AgentCanClimb = false,
             Costs = {},
         },
+        _janitor = Janitor.new(),
+
         sfxs = sfxs_,
         voicelines = voicelines_,
         chaseMusic = chaseMusic_,
-    }, MT) :: NextbotInstances
+    }, MT) :: HRGInstances;
 
     self.humanoidRootPart:SetNetworkOwner(nil);
 
-    self.humanoid.WalkSpeed = nextbotSpeed;
+    self.humanoid.WalkSpeed = 20;
     self.humanoid:SetStateEnabled(Enum.HumanoidStateType.Climbing, false);
     self.humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false);
     self.humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, false);
@@ -175,23 +173,27 @@ function Nextbot.create(rig, nextbotSpeed): NextbotImpl
     self.chaseMusic:Play();
     self.chaseMusic.Looped = true;
 
+    self._janitor(self.rig.Destroying:Connect(function()
+        self._janitor:Cleanup();
+    end), "Disconnect");
+
     while true do
         task.wait(0.1);
-        self:Chase()
+        self._janitor(self:Chase()
         :andThen(function(message)
             LogService:Warn(message);
         end)
         :catch(function(rejectMessage) 
             LogService:Warn(rejectMessage);
-        end)
+        end), "cancel");
 
-        self:Attack()
+        self._janitor(self:Attack()
         :andThen(function(message)
             LogService:Warn(message);
         end)
         :catch(function(rejectMessage) 
             LogService:Warn(rejectMessage);
-        end)
+        end), "cancel");
     end
 
     return self;
@@ -200,7 +202,7 @@ end
 ---@brief Attack triggers when a player is close.
 function MT:Attack()
     return Promise.new(function(resolve: (string) -> string, reject: (string) -> string)
-        const closestPlayer = getClosestPlayer(self, self.humanoidRootPart, 5);
+        const closestPlayer = getClosestPlayer(self.humanoidRootPart, 5);
         if not closestPlayer then
             return;
         end
@@ -211,7 +213,7 @@ function MT:Attack()
 
         if closestPlayer then
             createRaycast(self.humanoidRootPart.Position, self.humanoidRootPart.CFrame.LookVector, 5, params, 400);
-            playRandomVoicelines(self);
+            playRandomVoicelines(self.vfxs);
             resolve("Attacked.");
         else
             reject("Cannot attack.");
@@ -222,7 +224,7 @@ end
 ---@brief Chases player
 function MT:Chase()
     return Promise.new(function(resolve: (string) -> string, reject: (string) -> string)
-        const closestPlayer = getClosestPlayer(self, self.humanoidRootPart, math.huge);
+        const closestPlayer = getClosestPlayer(self.humanoidRootPart, math.huge);
         if not closestPlayer then
             return;
         end
@@ -234,7 +236,7 @@ function MT:Chase()
         end);
 
         if success and path.Status == Enum.PathStatus.Success then
-            for i = 2, #path:GetWaypoints() do
+            for i: number = 2, #path:GetWaypoints() do
                 local waypoint = path:GetWaypoints()[i]
 
                 self.humanoid:MoveTo(waypoint.Position)
@@ -249,15 +251,16 @@ end
 
 ---@param nextbotSpeed number.
 ---@brief Grab's all tagged instances and set's Nextbot Class.
-function Nextbot:Start(nextbotSpeed: number)
+function HRG:Start()
     LogService:Warn(`> STARTING NEXTBOTS.`);
-    LogService:Warn(`> Created by netslashh <3`);
     for _, taggedInstance: Instance in CollectionService:GetTagged(TAG) do
         if taggedInstance:IsA("Model") then
             LogService:Warn(`> NEXTBOTS ACTIVATED! | nextbot_name: {taggedInstance.Name}`);
-            Nextbot.create(taggedInstance, nextbotSpeed);
+            task.spawn(function()
+                HRG.create(taggedInstance);
+            end);
         end
     end
 end
 
-return Nextbot;
+return HRG;
